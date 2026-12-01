@@ -9,6 +9,8 @@ jest.mock('expo-web-browser', () => ({
   openAuthSessionAsync: jest.fn(),
 }));
 
+const mockPerformAsync = jest.fn();
+
 jest.mock('expo-auth-session', () => {
   class AuthRequest {
     state: string;
@@ -24,15 +26,21 @@ jest.mock('expo-auth-session', () => {
       return { type, params };
     }
   }
+  class AccessTokenRequest {
+    constructor(_options: unknown) {}
+    performAsync = mockPerformAsync;
+  }
   return {
     makeRedirectUri: jest.fn(() => 'kudyaparceiro://oauth'),
     ResponseType: { Code: 'code', Token: 'token' },
     AuthRequest,
+    AccessTokenRequest,
   };
 });
 
 jest.mock('expo-auth-session/providers/google', () => ({
   useAuthRequest: jest.fn(() => [null, null, jest.fn()]),
+  discovery: { tokenEndpoint: 'https://oauth2.googleapis.com/token' },
 }));
 
 jest.mock('expo-auth-session/providers/facebook', () => ({
@@ -64,8 +72,24 @@ describe('Parceiro social redirects', () => {
      
     const google = require('expo-auth-session/providers/google') as { useAuthRequest: jest.Mock };
     useGoogleAuth();
-    const config = google.useAuthRequest.mock.calls.at(-1)?.[0] as { redirectUri?: string };
+    const config = google.useAuthRequest.mock.calls.at(-1)?.[0] as {
+      redirectUri?: string;
+      shouldAutoExchangeCode?: boolean;
+    };
     expect(config.redirectUri).toBe('com.ludmil.kudyaparceiro:/oauthredirect');
+    expect(config.shouldAutoExchangeCode).toBe(false);
+  });
+
+  it('uses the reversed Google iOS client id as redirect', () => {
+    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID = '456-def.apps.googleusercontent.com';
+    const { useGoogleAuth } = loadSocialAuth();
+    setPlatform('ios');
+     
+    const google = require('expo-auth-session/providers/google') as { useAuthRequest: jest.Mock };
+    useGoogleAuth();
+    const config = google.useAuthRequest.mock.calls.at(-1)?.[0] as { redirectUri?: string };
+    expect(config.redirectUri).toBe('com.googleusercontent.apps.456-def:/oauthredirect');
+    delete process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
   });
 
   it('keeps the Facebook provider-default redirect on native', () => {
@@ -77,6 +101,33 @@ describe('Parceiro social redirects', () => {
     };
     useFacebookAuth();
     expect(facebook.useAuthRequest.mock.calls.at(-1)?.[0]).not.toHaveProperty('redirectUri');
+  });
+});
+
+describe('finalizeGoogleSignIn (Parceiro)', () => {
+  it('exchanges an auth code for tokens then posts to the API', async () => {
+    mockPerformAsync.mockReset();
+    mockPerformAsync.mockResolvedValue({ accessToken: 'access', idToken: 'id' });
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ access: 'jwt', token: 'jwt', user_id: 1, username: 'ada' }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    setPlatform('android');
+    const { finalizeGoogleSignIn } = loadSocialAuth();
+    await finalizeGoogleSignIn(
+      {
+        clientId: 'android.apps.googleusercontent.com',
+        redirectUri: 'com.ludmil.kudyaparceiro:/oauthredirect',
+        codeVerifier: 'verifier',
+      },
+      { type: 'success', params: { code: 'auth-code' }, authentication: null },
+    );
+    const [, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    const body = JSON.parse(init.body) as Record<string, string>;
+    expect(body.provider).toBe('google');
+    expect(body.access_token).toBe('access');
+    expect(body.id_token).toBe('id');
   });
 });
 

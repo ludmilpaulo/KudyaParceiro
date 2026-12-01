@@ -26,6 +26,25 @@ const FACEBOOK_APP_ID = process.env.EXPO_PUBLIC_FACEBOOK_APP_ID ?? '';
 const INSTAGRAM_APP_ID = process.env.EXPO_PUBLIC_INSTAGRAM_APP_ID ?? '';
 const TIKTOK_CLIENT_KEY = process.env.EXPO_PUBLIC_TIKTOK_CLIENT_KEY ?? '';
 
+/** iOS Google clients expect the reversed client-id scheme, not the bundle id. */
+function googleIosRedirectUri(iosClientId: string): string | null {
+  const prefix = '.apps.googleusercontent.com';
+  if (!iosClientId.endsWith(prefix)) return null;
+  return `com.googleusercontent.apps.${iosClientId.slice(0, -prefix.length)}:/oauthredirect`;
+}
+
+type GoogleAuthRequestLike = {
+  clientId: string;
+  redirectUri: string;
+  codeVerifier?: string;
+} | null;
+
+type GoogleAuthResponseLike = {
+  type: string;
+  authentication?: { accessToken?: string | null; idToken?: string | null } | null;
+  params?: Record<string, string>;
+} | null;
+
 type SocialPublicConfig = {
   google_web_client_id?: string;
   facebook_app_id?: string;
@@ -108,15 +127,30 @@ const providerRedirect = Platform.OS === 'web' ? { redirectUri: OAUTH_REDIRECT_U
 // Browsers lowercase URI schemes and expo-web-browser matches the return URL case-sensitively,
 // so the mixed-case Android package (com.ludmil.KudyaParceiro) must be requested lowercase.
 const GOOGLE_ANDROID_REDIRECT = 'com.ludmil.kudyaparceiro:/oauthredirect';
-const googleRedirect =
-  Platform.OS === 'android' ? { redirectUri: GOOGLE_ANDROID_REDIRECT } : providerRedirect;
+
+function googleNativeRedirect(): { redirectUri?: string } {
+  if (Platform.OS === 'android') {
+    return { redirectUri: GOOGLE_ANDROID_REDIRECT };
+  }
+  if (Platform.OS === 'ios') {
+    const iosRedirect = googleIosRedirectUri(GOOGLE_IOS);
+    if (iosRedirect) return { redirectUri: iosRedirect };
+  }
+  if (Platform.OS === 'web') {
+    return { redirectUri: OAUTH_REDIRECT_URI };
+  }
+  return {};
+}
 
 export function useGoogleAuth() {
   return Google.useAuthRequest({
-    iosClientId: GOOGLE_IOS,
-    androidClientId: GOOGLE_ANDROID,
+    iosClientId: GOOGLE_IOS || GOOGLE_UNCONFIGURED_CLIENT_ID,
+    androidClientId: GOOGLE_ANDROID || GOOGLE_UNCONFIGURED_CLIENT_ID,
     webClientId: GOOGLE_WEB || runtimeConfig.google_web_client_id || GOOGLE_UNCONFIGURED_CLIENT_ID,
-    ...googleRedirect,
+    // Exchange the auth code ourselves so failures surface instead of hanging silently.
+    shouldAutoExchangeCode: false,
+    selectAccount: true,
+    ...googleNativeRedirect(),
   });
 }
 
@@ -257,12 +291,55 @@ export async function completeGoogleAuth(
   authentication: { accessToken?: string | null; idToken?: string | null } | null,
 ): Promise<SocialAuthResult> {
   if (!authentication?.accessToken && !authentication?.idToken) {
-    throw new Error('Google sign-in cancelled.');
+    throw new Error('We could not sign you in with Google. Please try again.');
   }
   return exchangeSocialToken('google', {
     access_token: authentication.accessToken ?? undefined,
     id_token: authentication.idToken ?? undefined,
   });
+}
+
+/**
+ * Finish Google sign-in after promptAsync. Native flows return an auth `code` first;
+ * we exchange it for tokens (with PKCE) then POST them to the API.
+ */
+export async function finalizeGoogleSignIn(
+  request: GoogleAuthRequestLike,
+  response: GoogleAuthResponseLike,
+): Promise<SocialAuthResult> {
+  if (!response || response.type === 'cancel' || response.type === 'dismiss') {
+    throw new Error('Google sign-in cancelled.');
+  }
+  if (response.type !== 'success') {
+    throw new Error('We could not sign you in with Google. Please try again.');
+  }
+
+  let accessToken =
+    response.authentication?.accessToken || response.params?.access_token || '';
+  let idToken = response.authentication?.idToken || response.params?.id_token || '';
+
+  if (!accessToken && !idToken) {
+    const code = response.params?.code;
+    if (!code || !request?.clientId || !request.redirectUri) {
+      throw new Error('We could not sign you in with Google. Please try again.');
+    }
+    try {
+      const tokens = await new AuthSession.AccessTokenRequest({
+        clientId: request.clientId,
+        code,
+        redirectUri: request.redirectUri,
+        extraParams: {
+          code_verifier: request.codeVerifier || '',
+        },
+      }).performAsync(Google.discovery);
+      accessToken = tokens.accessToken || '';
+      idToken = tokens.idToken || '';
+    } catch {
+      throw new Error('We could not sign you in with Google. Please try again.');
+    }
+  }
+
+  return completeGoogleAuth({ accessToken, idToken });
 }
 
 export async function completeFacebookAuth(

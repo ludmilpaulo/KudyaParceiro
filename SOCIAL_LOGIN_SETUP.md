@@ -4,7 +4,7 @@ Same providers as the customer app (see `kudya-client/SOCIAL_LOGIN_SETUP.md`). N
 
 | Provider | Native redirect |
 |----------|-----------------|
-| Google | `com.ludmil.kudyaparceiro:/oauthredirect` (Android package `com.ludmil.KudyaParceiro`, requested lowercase) |
+| Google | Android: `com.ludmil.kudyaparceiro:/oauthredirect` (package `com.ludmil.KudyaParceiro`, requested lowercase); iOS: `com.googleusercontent.apps.<ios-client-prefix>:/oauthredirect` |
 | Facebook | `fb<APP_ID>://authorize` (needs `EXPO_PUBLIC_FACEBOOK_APP_ID` at build time) |
 | TikTok | `https://www.appkudya.online/api/auth/social/tiktok/callback/`, bounced to `kudyaparceiro://oauth` |
 | Instagram | `https://www.appkudya.online/api/auth/social/instagram/callback/`, bounced to `kudyaparceiro://oauth` |
