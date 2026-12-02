@@ -64,11 +64,15 @@ export async function loadSocialPublicConfig(): Promise<SocialPublicConfig> {
       const response = await fetch(`${baseAPI}/api/auth/social/config/`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return runtimeConfig;
+      if (!response.ok) {
+        configPromise = null;
+        return runtimeConfig;
+      }
       const data = (await response.json()) as SocialPublicConfig;
       runtimeConfig = data;
       return data;
     } catch {
+      configPromise = null;
       return runtimeConfig;
     }
   })();
